@@ -22,10 +22,10 @@ class Settings:
     openai_api_key: str | None
     chat_model: str
     embed_model: str
-    reasoning_effort: str = "none"  # sent to models that think before answering; "" = don't send
     data_dir: Path
     web_search: str = "none"   # none | fake | tavily
     tavily_api_key: str | None = None
+    reasoning_effort: str = "none"  # sent to models that think before answering; "" = don't send
     chunk_size: int = 800       # characters per chunk
     chunk_overlap: int = 150    # characters shared by neighbouring chunks
     top_k: int = 4              # chunks sent to the model per question
