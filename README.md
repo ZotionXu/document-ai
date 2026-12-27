@@ -21,7 +21,21 @@ cp .env.example .env          # then edit .env
 uvicorn app.main:app --reload
 ```
 
-Open http://localhost:8000/docs to upload a file and ask questions from the browser.
+Open http://localhost:8000/docs to try the API from the browser.
+
+### Web page
+
+Node 20 or newer. In a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173
+```
+
+The page lets you drop in files, tick which ones to search, and ask questions. While the agent works you see which tool it is calling, the answer appears word by word, and each `[n]` is a button that jumps to its source. A Stop button cancels a running answer.
+
+`npm run build` puts the page in `frontend/dist`; after that, `uvicorn` on port 8000 serves the page and the API together.
 
 `PROVIDER=fake` in `.env` runs everything offline with no API key: a keyword-based stand-in for the embedding model and an answer that just quotes the best chunk. Use it to try the app for free.
 `PROVIDER=openai` uses the real OpenAI API (a few cents for small documents) and needs `OPENAI_API_KEY`.
@@ -87,6 +101,10 @@ app/
   qa.py          retrieval, prompt, citations, timing (/api/ask)
   agent.py       tool-calling loop and streamed events (/api/chat)
   websearch.py   web search tool (Tavily, and an offline fake)
+frontend/src/
+  api.ts         fetch calls, and the streaming reader for /api/chat
+  Documents.tsx  upload, list, select, delete
+  Chat.tsx       questions, live tool steps, streamed answer, citations, sources
 scripts/bench.py measurements
 tests/           pytest
 ```
