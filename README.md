@@ -77,6 +77,27 @@ python scripts/bench.py --chat # agent mode: also seconds to the first word
 
 `bench.py` uploads `samples/northwind-handbook.md` (a made-up handbook), asks 8 questions with known answers 10 times, and prints the median and p90 seconds per answer and how often the right chunk ranked first. Run it with `PROVIDER=openai` to get real numbers.
 
+## Measured results
+
+Run on 2026-12-28 on a MacBook Pro over a home network, with `scripts/bench.py --rounds 3`
+(the 8 sample questions about `samples/northwind-handbook.md`, 24 questions per mode).
+Chat model `gpt-5.4-mini`, embeddings `text-embedding-3-small`.
+
+| | `/api/ask` (one retrieval, one model call) | `/api/chat` (agent, streamed) |
+|---|---|---|
+| Seconds per answer | median 1.24, p90 1.99 | median 3.52, p90 3.96 |
+| Of which model calls | median 0.87 | median 2.36 |
+| Seconds to first word | – | median 3.44, p90 3.78 |
+| Right passage ranked first | 21/24 (88%) | 23/24 (96%) |
+| Answer cited that passage | 21/24 | 23/24 |
+
+The benchmark is small (one short made-up handbook), so treat it as a sanity check, not a general accuracy score.
+
+Why agent mode is slower: it makes two model calls (one to pick a tool, one to answer) plus the search in between.
+Its first word arrives close to the end because these answers are one short sentence; nearly all the wait is
+before the answer starts. Streaming itself works: with a test model that pauses 0.5 s per word, the first word
+reached the client at 0.5 s of a 4 s answer.
+
 ## Design notes
 
 - **Why chunks overlap**: a sentence on a boundary still appears whole in one chunk.
