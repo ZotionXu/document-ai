@@ -40,6 +40,32 @@ class ChatModel(Protocol):
     def stream(self, messages: list[dict], tools: list[dict]) -> Iterator[TextDelta | ToolCall]: ...
 
 
+class ProviderError(RuntimeError):
+    """The AI service failed. The message says why in plain words, for the API response."""
+
+
+def _explain(e: Exception, what: str) -> ProviderError:
+    import openai
+
+    if isinstance(e, openai.AuthenticationError):
+        msg = "OpenAI rejected the API key (401). Check OPENAI_API_KEY."
+    elif isinstance(e, openai.PermissionDeniedError):
+        msg = f"OpenAI refused the request (403): {e.message}"
+    elif isinstance(e, openai.NotFoundError):
+        msg = f"OpenAI says the {what} model doesn't exist or isn't available to you (404): {e.message}"
+    elif isinstance(e, openai.RateLimitError):
+        msg = f"OpenAI rate limit or no credit left (429): {e.message}"
+    elif isinstance(e, openai.APITimeoutError):
+        msg = "OpenAI didn't answer in time. Check your network or VPN."
+    elif isinstance(e, openai.APIConnectionError):
+        msg = "Can't reach OpenAI from this computer. Check your network or VPN."
+    elif isinstance(e, openai.APIStatusError):
+        msg = f"OpenAI returned an error ({e.status_code}): {e.message}"
+    else:
+        msg = f"OpenAI call failed: {type(e).__name__}: {e}"
+    return ProviderError(f"{what.capitalize()} step failed. {msg}")
+
+
 def _unit_rows(m: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(m, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
@@ -53,7 +79,10 @@ class OpenAIEmbedder:
     def embed(self, texts: list[str]) -> np.ndarray:
         vectors = []
         for i in range(0, len(texts), self.batch_size):  # one request per batch, not per chunk
-            resp = self.client.embeddings.create(model=self.model, input=texts[i:i + self.batch_size])
+            try:
+                resp = self.client.embeddings.create(model=self.model, input=texts[i:i + self.batch_size])
+            except Exception as e:
+                raise _explain(e, "embedding") from e
             vectors.extend(item.embedding for item in resp.data)
         return _unit_rows(np.array(vectors, dtype=np.float32))
 
@@ -63,10 +92,13 @@ class OpenAIChat:
         self.client, self.model = client, model
 
     def answer(self, system: str, user: str) -> str:
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        )
+        try:
+            resp = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            )
+        except Exception as e:
+            raise _explain(e, "chat") from e
         return resp.choices[0].message.content or ""
 
     def stream(self, messages, tools):
@@ -76,7 +108,11 @@ class OpenAIChat:
         # Tool calls also arrive in pieces: the name first, then the JSON arguments
         # a few characters at a time. Collect them by index and emit when the turn ends.
         pending: dict[int, dict] = {}
-        for chunk in self.client.chat.completions.create(**kwargs):
+        try:
+            chunks = self.client.chat.completions.create(**kwargs)
+        except Exception as e:
+            raise _explain(e, "chat") from e
+        for chunk in chunks:
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta

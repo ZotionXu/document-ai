@@ -99,3 +99,46 @@ def test_data_folder_refuses_a_different_embedding_model(tmp_path):
     Store(tmp_path / "db.sqlite3", "fake").db.close()
     with pytest.raises(RuntimeError, match="was indexed with 'fake'"):
         Store(tmp_path / "db.sqlite3", "openai:text-embedding-3-small")
+
+
+class FailingEmbedder:
+    def embed(self, texts):
+        from app.providers import ProviderError
+        raise ProviderError("Embedding step failed. Can't reach OpenAI from this computer.")
+
+
+def test_provider_failure_returns_clear_json_error(client):
+    client.app.state.embedder = FailingEmbedder()
+    r = upload(client, "a.txt", b"Some text.")
+    assert r.status_code == 502
+    assert "Can't reach OpenAI" in r.json()["detail"]
+    assert client.get("/api/documents").json() == []  # nothing half-saved
+
+
+def test_unexpected_error_is_still_json(tmp_path):
+    settings = Settings(provider="fake", openai_api_key=None, chat_model="", embed_model="", data_dir=tmp_path)
+    app = create_app(settings)
+
+    @app.get("/boom")
+    def boom():
+        raise ValueError("bad thing")
+
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get("/boom")
+    assert r.status_code == 500
+    assert r.json() == {"detail": "Server error: ValueError: bad thing"}
+
+
+def test_openai_errors_are_explained():
+    import httpx
+    import openai
+
+    from app.providers import OpenAIEmbedder, ProviderError
+
+    def fail(**kw):
+        raise openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com/v1/embeddings"))
+
+    from types import SimpleNamespace
+    client = SimpleNamespace(embeddings=SimpleNamespace(create=fail))
+    with pytest.raises(ProviderError, match="Can't reach OpenAI"):
+        OpenAIEmbedder(client, "m").embed(["x"])

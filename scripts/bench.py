@@ -32,6 +32,19 @@ CASES = [
 ]
 
 
+def as_json(r: httpx.Response):
+    """Return the JSON body, or stop with the status code and the start of the body."""
+    try:
+        body = r.json()
+    except ValueError:
+        raise SystemExit(f"{r.request.method} {r.request.url.path} returned status {r.status_code} "
+                         f"and no JSON: {r.text[:300]!r}. Check the server terminal for the error.")
+    if r.status_code >= 400:
+        raise SystemExit(f"{r.request.method} {r.request.url.path} failed ({r.status_code}): "
+                         f"{body.get('detail', body) if isinstance(body, dict) else body}")
+    return body
+
+
 def pct(values, p):
     values = sorted(values)
     return values[min(len(values) - 1, int(round(p / 100 * (len(values) - 1))))]
@@ -42,7 +55,9 @@ def ask_chat(c, question, doc_id):
     t = time.perf_counter()
     first = None
     with c.stream("POST", "/api/chat", json={"question": question, "document_ids": [doc_id]}) as r:
-        r.raise_for_status()
+        if r.status_code >= 400:
+            r.read()
+            as_json(r)
         for line in r.iter_lines():
             if not line.startswith("data: "):
                 continue
@@ -50,7 +65,7 @@ def ask_chat(c, question, doc_id):
             if event["type"] == "token" and first is None:
                 first = time.perf_counter() - t
             if event["type"] == "error":
-                raise RuntimeError(event["message"])
+                raise SystemExit(f"/api/chat failed: {event['message']}")
             if event["type"] == "done":
                 return first, event
     raise RuntimeError("stream ended without a 'done' event")
@@ -79,7 +94,7 @@ def main():
                              f"(status {health.status_code}, body {health.text[:200]!r}). "
                              "Is uvicorn running on that address?")
         print("provider:", provider)
-        doc = c.post("/api/documents", files={"file": (SAMPLE.name, SAMPLE.read_bytes())}).json()
+        doc = as_json(c.post("/api/documents", files={"file": (SAMPLE.name, SAMPLE.read_bytes())}))
         totals, llms, firsts, hits, cited = [], [], [], 0, 0
         try:
             for _ in range(args.rounds):
@@ -91,9 +106,7 @@ def main():
                             firsts.append(first)
                         llms.append(body["timings_ms"]["model"] / 1000)
                     else:
-                        r = c.post("/api/ask", json={"question": question, "document_ids": [doc["id"]]})
-                        r.raise_for_status()
-                        body = r.json()
+                        body = as_json(c.post("/api/ask", json={"question": question, "document_ids": [doc["id"]]}))
                         llms.append(body["timings_ms"]["llm"] / 1000)
                     totals.append(time.perf_counter() - t)
                     top = body["sources"][0] if body["sources"] else None

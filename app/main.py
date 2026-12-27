@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -13,7 +13,7 @@ from .agent import Agent
 from .chunking import chunk_pages
 from .config import Settings, load_settings
 from .parsing import UnsupportedFile, extract_pages
-from .providers import build_providers
+from .providers import ProviderError, build_providers
 from .qa import answer_question
 from .store import Store
 from .websearch import build_web_search
@@ -35,6 +35,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.store.db.close()
 
     app = FastAPI(title="Document AI", lifespan=lifespan)
+
+    # Errors always come back as JSON {"detail": ...}, never as a bare text page,
+    # so clients (the web page, bench.py) can show what went wrong.
+    @app.exception_handler(ProviderError)
+    async def provider_failed(request: Request, exc: ProviderError):
+        log.warning("AI provider failed: %s", exc)
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, exc: Exception):
+        log.exception("unexpected error")
+        return JSONResponse(status_code=500, content={"detail": f"Server error: {type(exc).__name__}: {exc}"})
 
     class AskRequest(BaseModel):
         question: str = Field(min_length=1, max_length=2000)
@@ -101,9 +113,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         log.info("chat answered: first token %s ms, total %s ms",
                                  event["timings_ms"]["first_token"], event["timings_ms"]["total"])
                     yield f"data: {json.dumps(event)}\n\n"
-            except Exception:
+            except ProviderError as e:
+                log.warning("chat failed: %s", e)
+                yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            except Exception as e:
                 log.exception("chat failed")
-                yield f"data: {json.dumps({'type': 'error', 'message': 'Something went wrong'})}\n\n"
+                yield f"data: {json.dumps({'type': 'error', 'message': f'Server error: {type(e).__name__}'})}\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
