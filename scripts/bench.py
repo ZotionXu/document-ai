@@ -58,13 +58,24 @@ def ask_chat(c, question, doc_id):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://localhost:8000")
+    # 127.0.0.1, not "localhost": on some Macs localhost resolves to IPv6 (::1) first,
+    # while uvicorn listens on IPv4 only.
+    ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--rounds", type=int, default=10)
     ap.add_argument("--chat", action="store_true", help="benchmark the agent endpoint instead")
     args = ap.parse_args()
 
-    with httpx.Client(base_url=args.base, timeout=120) as c:
-        print("provider:", c.get("/health").json()["provider"])
+    # trust_env=False: ignore HTTP(S)_PROXY settings (e.g. from a VPN), which can send
+    # requests for our own local server through the proxy and get back an empty page.
+    with httpx.Client(base_url=args.base, timeout=120, trust_env=False) as c:
+        health = c.get("/health")
+        try:
+            provider = health.json()["provider"]
+        except (ValueError, KeyError):
+            raise SystemExit(f"{args.base}/health did not return the server's JSON "
+                             f"(status {health.status_code}, body {health.text[:200]!r}). "
+                             "Is uvicorn running on that address?")
+        print("provider:", provider)
         doc = c.post("/api/documents", files={"file": (SAMPLE.name, SAMPLE.read_bytes())}).json()
         totals, llms, firsts, hits, cited = [], [], [], 0, 0
         try:
