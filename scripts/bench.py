@@ -68,7 +68,10 @@ def main():
     # trust_env=False: ignore HTTP(S)_PROXY settings (e.g. from a VPN), which can send
     # requests for our own local server through the proxy and get back an empty page.
     with httpx.Client(base_url=args.base, timeout=120, trust_env=False) as c:
-        health = c.get("/health")
+        try:
+            health = c.get("/health")
+        except httpx.ConnectError:
+            raise SystemExit(f"Can't connect to {args.base}. Start the server first: uvicorn app.main:app")
         try:
             provider = health.json()["provider"]
         except (ValueError, KeyError):
