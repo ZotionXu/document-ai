@@ -91,3 +91,11 @@ def test_rejects_unsupported_file(client):
 def test_rejects_empty_question(client):
     assert client.post("/api/ask", json={"question": ""}).status_code == 422
     assert client.post("/api/ask", json={"question": "   "}).status_code == 422
+
+
+def test_data_folder_refuses_a_different_embedding_model(tmp_path):
+    from app.store import Store
+
+    Store(tmp_path / "db.sqlite3", "fake").db.close()
+    with pytest.raises(RuntimeError, match="was indexed with 'fake'"):
+        Store(tmp_path / "db.sqlite3", "openai:text-embedding-3-small")

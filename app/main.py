@@ -27,8 +27,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.settings = settings
-        app.state.store = Store(settings.data_dir / "document_ai.sqlite3")
         app.state.embedder, app.state.chat = build_providers(settings)
+        embedder_id = "fake" if settings.provider == "fake" else f"{settings.provider}:{settings.embed_model}"
+        app.state.store = Store(settings.data_dir / "document_ai.sqlite3", embedder_id)
         app.state.web = build_web_search(settings)
         yield
         app.state.store.db.close()

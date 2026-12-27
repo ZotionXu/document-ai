@@ -28,7 +28,12 @@ CREATE TABLE IF NOT EXISTS chunks (
     embedding   BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+
+def path_hint(db: sqlite3.Connection) -> str:
+    return db.execute("PRAGMA database_list").fetchone()[2] or "This database"
 
 
 @dataclass
@@ -42,13 +47,29 @@ class Hit:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, embedder_id: str | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
+        if embedder_id:
+            self._check_embedder(embedder_id)
         self.lock = threading.Lock()  # one writer at a time
         self._cache = None  # (ids, doc_ids, matrix), rebuilt after any change
+
+    def _check_embedder(self, embedder_id: str) -> None:
+        """Vectors from different embedding models can't be compared, so one data
+        folder belongs to one model. Fail early with a clear message instead of
+        returning nonsense (or crashing on mismatched vector sizes) later."""
+        with self.db:
+            row = self.db.execute("SELECT value FROM meta WHERE key = 'embedder'").fetchone()
+            if row is None:
+                self.db.execute("INSERT INTO meta (key, value) VALUES ('embedder', ?)", (embedder_id,))
+            elif row[0] != embedder_id:
+                raise RuntimeError(
+                    f"{path_hint(self.db)} was indexed with {row[0]!r}, but the app is now using "
+                    f"{embedder_id!r}. Set DATA_DIR to another folder, or delete this one."
+                )
 
     def add_document(self, filename: str, pages: int, chunks, vectors: np.ndarray) -> int:
         with self.lock, self.db:  # "with self.db" = one transaction: all chunks or none
