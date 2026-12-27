@@ -42,3 +42,11 @@ def test_fake_embedder_similar_text_scores_higher():
     e = FakeEmbedder()
     q, near, far = e.embed(["laptop replaced", "laptops are replaced every 3 years", "meal limit per day"])
     assert q @ near > q @ far
+
+
+def test_reasoning_effort_is_sent_only_when_set():
+    client = FakeOpenAIClient()
+    OpenAIChat(client, "m", reasoning_effort="none").answer("s", "u")
+    assert client.chat_kwargs["reasoning_effort"] == "none"
+    OpenAIChat(client, "m").answer("s", "u")
+    assert "reasoning_effort" not in client.chat_kwargs

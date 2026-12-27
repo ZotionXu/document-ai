@@ -22,6 +22,7 @@ class Settings:
     openai_api_key: str | None
     chat_model: str
     embed_model: str
+    reasoning_effort: str = "none"  # sent to models that think before answering; "" = don't send
     data_dir: Path
     web_search: str = "none"   # none | fake | tavily
     tavily_api_key: str | None = None
@@ -37,7 +38,10 @@ def load_settings() -> Settings:
     return Settings(
         provider=os.getenv("PROVIDER", "fake"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
-        chat_model=os.getenv("OPENAI_CHAT_MODEL", "gpt-5-mini"),
+        # Default chosen from OpenAI's model list on 2026-12-27; models get retired,
+        # so set OPENAI_CHAT_MODEL to override without touching code.
+        chat_model=os.getenv("OPENAI_CHAT_MODEL", "gpt-6-luna"),
+        reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "none"),
         embed_model=os.getenv("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
         data_dir=Path(os.getenv("DATA_DIR", "data")),
         min_score=float(os.getenv("MIN_SCORE", "0")),

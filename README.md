@@ -38,7 +38,7 @@ The page lets you drop in files, tick which ones to search, and ask questions. W
 `npm run build` puts the page in `frontend/dist`; after that, `uvicorn` on port 8000 serves the page and the API together.
 
 `PROVIDER=fake` in `.env` runs everything offline with no API key: a keyword-based stand-in for the embedding model and an answer that just quotes the best chunk. Use it to try the app for free.
-`PROVIDER=openai` uses the real OpenAI API (a few cents for small documents) and needs `OPENAI_API_KEY`.
+`PROVIDER=openai` uses the real OpenAI API (a few cents for small documents) and needs `OPENAI_API_KEY`. The chat model defaults to `gpt-6-luna` and embeddings to `text-embedding-3-small`; OpenAI retires models over time, so if a call fails with 404, pick a current one from OpenAI's model list and set `OPENAI_CHAT_MODEL` (or `OPENAI_EMBED_MODEL`). `/health` shows which models are in use.
 
 ## API
 

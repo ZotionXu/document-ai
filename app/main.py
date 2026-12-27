@@ -55,7 +55,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health(request: Request):
-        return {"status": "ok", "provider": request.app.state.settings.provider}
+        s = request.app.state.settings
+        models = {} if s.provider == "fake" else {"chat_model": s.chat_model, "embed_model": s.embed_model}
+        return {"status": "ok", "provider": s.provider, **models}
 
     @app.post("/api/documents", status_code=status.HTTP_201_CREATED)
     async def upload(request: Request, file: UploadFile = File(...)):

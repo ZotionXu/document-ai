@@ -88,21 +88,28 @@ class OpenAIEmbedder:
 
 
 class OpenAIChat:
-    def __init__(self, client, model: str):
-        self.client, self.model = client, model
+    def __init__(self, client, model: str, reasoning_effort: str = ""):
+        self.client, self.model, self.reasoning_effort = client, model, reasoning_effort
+
+    def _extra(self) -> dict:
+        # Newer OpenAI models "think" before answering. For short grounded answers we skip
+        # that ("none"): faster, cheaper, and Chat Completions only allows tool calling
+        # on those models with reasoning_effort="none".
+        return {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
 
     def answer(self, system: str, user: str) -> str:
         try:
             resp = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                **self._extra(),
             )
         except Exception as e:
             raise _explain(e, "chat") from e
         return resp.choices[0].message.content or ""
 
     def stream(self, messages, tools):
-        kwargs = dict(model=self.model, messages=messages, stream=True)
+        kwargs = dict(model=self.model, messages=messages, stream=True, **self._extra())
         if tools:
             kwargs["tools"] = tools
         # Tool calls also arrive in pieces: the name first, then the JSON arguments
@@ -197,5 +204,6 @@ def build_providers(settings) -> tuple[Embedder, ChatModel]:
         from openai import OpenAI
 
         client = OpenAI(api_key=settings.openai_api_key, timeout=60)
-        return OpenAIEmbedder(client, settings.embed_model), OpenAIChat(client, settings.chat_model)
+        return (OpenAIEmbedder(client, settings.embed_model),
+                OpenAIChat(client, settings.chat_model, settings.reasoning_effort))
     raise RuntimeError(f"Unknown PROVIDER {settings.provider!r}; use 'openai' or 'fake'")

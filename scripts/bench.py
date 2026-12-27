@@ -88,12 +88,15 @@ def main():
         except httpx.ConnectError:
             raise SystemExit(f"Can't connect to {args.base}. Start the server first: uvicorn app.main:app")
         try:
-            provider = health.json()["provider"]
+            info = health.json()
+            provider = info["provider"]
         except (ValueError, KeyError):
             raise SystemExit(f"{args.base}/health did not return the server's JSON "
                              f"(status {health.status_code}, body {health.text[:200]!r}). "
                              "Is uvicorn running on that address?")
         print("provider:", provider)
+        if "chat_model" in info:
+            print("chat model:", info["chat_model"], "| embedding model:", info["embed_model"])
         doc = as_json(c.post("/api/documents", files={"file": (SAMPLE.name, SAMPLE.read_bytes())}))
         totals, llms, firsts, hits, cited = [], [], [], 0, 0
         try:
