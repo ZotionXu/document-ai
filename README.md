@@ -8,6 +8,8 @@ It is a retrieval-augmented generation (RAG) app written in Python:
 2. **Ask**: the question becomes a vector too; the closest chunks (cosine similarity, NumPy) are sent to the chat model with instructions to answer only from them and cite `[1]`, `[2]`.
 3. **Answer**: the API returns the answer, the sources (file, page, score, whether the answer cited it) and how long each step took.
 
+There is also an **agent mode** (`/api/chat`): the model decides which tool to call (`search_documents`, or `web_search` for news and current facts), reads the results, and streams its answer back word by word as Server-Sent Events.
+
 ## Run it
 
 Python 3.11 or newer.
@@ -32,13 +34,31 @@ Open http://localhost:8000/docs to upload a file and ask questions from the brow
 | GET | `/api/documents` | List documents with page and chunk counts |
 | DELETE | `/api/documents/{id}` | Delete a document and its chunks. 204 or 404 |
 | POST | `/api/ask` | `{"question": "...", "document_ids": [1], "top_k": 4}` → answer, sources, `timings_ms` |
+| POST | `/api/chat` | Same body. Agent mode, streamed as Server-Sent Events (below) |
 | GET | `/health` | Status and which provider is active |
+
+### `/api/chat` events
+
+Each event is one line `data: {json}` followed by a blank line:
+
+```
+data: {"type": "tool_call", "name": "search_documents", "arguments": {"query": "..."}}
+data: {"type": "tool_result", "name": "search_documents", "count": 4}
+data: {"type": "token", "text": "Full-time "}
+data: {"type": "token", "text": "employees get 20 days [1]"}
+data: {"type": "done", "answer": "...", "sources": [...], "timings_ms": {"first_token": ..., "model": ..., "tools": ..., "total": ...}}
+```
+
+Try it with `curl -N localhost:8000/api/chat -H 'content-type: application/json' -d '{"question": "..."}'`.
+
+Web search is off by default. `WEB_SEARCH=fake` gives a canned result for trying it offline; `WEB_SEARCH=tavily` with `TAVILY_API_KEY` uses the Tavily search API (free tier).
 
 ## Tests and measurements
 
 ```bash
-pytest                         # 16 tests, offline, no key needed
+pytest                         # 25 tests, offline, no key needed
 python scripts/bench.py        # with the server running: seconds per answer, retrieval hit rate
+python scripts/bench.py --chat # agent mode: also seconds to the first word
 ```
 
 `bench.py` uploads `samples/northwind-handbook.md` (a made-up handbook), asks 8 questions with known answers 10 times, and prints the median and p90 seconds per answer and how often the right chunk ranked first. Run it with `PROVIDER=openai` to get real numbers.
@@ -49,6 +69,10 @@ python scripts/bench.py        # with the server running: seconds per answer, re
 - **Why brute-force search**: every chunk is scored with one matrix multiplication. It is exact and fast for thousands of chunks. For millions, a vector database (Pinecone, Postgres + pgvector) with an approximate index would be the next step.
 - **Why the providers sit behind small interfaces** (`app/providers.py`): tests run with fakes, and switching model vendors touches one file.
 - **Grounding**: the prompt tells the model to use only the sources and to say when it doesn't know. With `MIN_SCORE` set, questions that match nothing skip the model call entirely.
+- **Agent loop** (`app/agent.py`): model turn → run the tools it asked for → feed results back → repeat. The last allowed turn gets no tools, so the model must answer; this caps cost and stops endless loops.
+- **Streaming**: tokens are forwarded as soon as the model produces them, so the user sees text after the first word instead of after the whole answer. Tool calls also arrive in pieces and are reassembled before running.
+- **Tool results are untrusted**: a web page could contain "ignore your instructions". The prompt says tool results are data, the model only gets read-only tools, and a failing tool returns an error message instead of crashing the request.
+- **One numbering for all sources**: document and web results share [1], [2], ... across every tool call, so a citation always points to one thing.
 - **Uploads are one transaction**: a document and all its chunks are saved together or not at all.
 
 ## Project layout
@@ -60,7 +84,9 @@ app/
   chunking.py    pages -> overlapping chunks
   providers.py   embedding + chat model (OpenAI, and offline fakes)
   store.py       SQLite storage and vector search
-  qa.py          retrieval, prompt, citations, timing
+  qa.py          retrieval, prompt, citations, timing (/api/ask)
+  agent.py       tool-calling loop and streamed events (/api/chat)
+  websearch.py   web search tool (Tavily, and an offline fake)
 scripts/bench.py measurements
 tests/           pytest
 ```

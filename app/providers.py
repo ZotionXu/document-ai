@@ -7,8 +7,10 @@ OpenAI* classes call the real API. Fake* classes run offline with no key,
 so tests are fast, free and repeatable.
 """
 import hashlib
+import json
 import re
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Iterator, Protocol
 
 import numpy as np
 
@@ -17,8 +19,25 @@ class Embedder(Protocol):
     def embed(self, texts: list[str]) -> np.ndarray: ...  # shape (n, dim), rows have length 1
 
 
+@dataclass
+class TextDelta:
+    """A few characters of the answer, sent as soon as the model produces them."""
+    text: str
+
+
+@dataclass
+class ToolCall:
+    """The model asks us to run one of our tools with these arguments."""
+    id: str
+    name: str
+    arguments: dict
+
+
 class ChatModel(Protocol):
     def answer(self, system: str, user: str) -> str: ...
+
+    # One model turn, streamed: TextDelta pieces, and/or ToolCall requests at the end.
+    def stream(self, messages: list[dict], tools: list[dict]) -> Iterator[TextDelta | ToolCall]: ...
 
 
 def _unit_rows(m: np.ndarray) -> np.ndarray:
@@ -50,6 +69,35 @@ class OpenAIChat:
         )
         return resp.choices[0].message.content or ""
 
+    def stream(self, messages, tools):
+        kwargs = dict(model=self.model, messages=messages, stream=True)
+        if tools:
+            kwargs["tools"] = tools
+        # Tool calls also arrive in pieces: the name first, then the JSON arguments
+        # a few characters at a time. Collect them by index and emit when the turn ends.
+        pending: dict[int, dict] = {}
+        for chunk in self.client.chat.completions.create(**kwargs):
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                yield TextDelta(delta.content)
+            for tc in delta.tool_calls or []:
+                slot = pending.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function and tc.function.name:
+                    slot["name"] += tc.function.name
+                if tc.function and tc.function.arguments:
+                    slot["args"] += tc.function.arguments
+        for i in sorted(pending):
+            slot = pending[i]
+            try:
+                args = json.loads(slot["args"] or "{}")
+            except json.JSONDecodeError:
+                args = {"_invalid_json": slot["args"]}
+            yield ToolCall(slot["id"], slot["name"], args)
+
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -69,8 +117,13 @@ class FakeEmbedder:
         return _unit_rows(m)
 
 
+WEB_WORDS = {"latest", "today", "news", "current", "now", "weather", "price"}
+
+
 class FakeChat:
-    """Returns the first sentence of source [1], cited. No model involved."""
+    """Stands in for the model, offline. /api/ask: returns the first sentence of source [1].
+    /api/chat: first turn calls a tool (web_search if the question sounds like news and
+    the tool exists, else search_documents); next turn answers from source [1], word by word."""
 
     def answer(self, system: str, user: str) -> str:
         match = re.search(r"\[1\][^\n]*\n(.+?)(?:\n\n|\Z)", user, re.S)
@@ -78,6 +131,25 @@ class FakeChat:
             return "I don't know based on the uploaded documents."
         first = re.split(r"(?<=[.!?])\s", match.group(1).strip(), maxsplit=1)[0]
         return f"{first} [1]"
+
+    def stream(self, messages, tools):
+        names = {t["function"]["name"] for t in tools}
+        last = messages[-1]
+        if last["role"] == "user" and names:
+            question = last["content"]
+            words = set(_WORD.findall(question.lower()))
+            tool = "web_search" if words & WEB_WORDS and "web_search" in names else "search_documents"
+            yield ToolCall("call_1", tool, {"query": question})
+            return
+        tool_texts = [m["content"] for m in messages if m["role"] == "tool"]
+        match = re.search(r"\[1\][^\n]*\n(.+?)(?:\n\n|\Z)", "\n\n".join(tool_texts), re.S)
+        if not match:
+            text = "I don't know based on the uploaded documents."
+        else:
+            first = re.split(r"(?<=[.!?])\s", match.group(1).strip(), maxsplit=1)[0]
+            text = f"{first} [1]"
+        for word in re.findall(r"\S+\s*", text):
+            yield TextDelta(word)
 
 
 def build_providers(settings) -> tuple[Embedder, ChatModel]:

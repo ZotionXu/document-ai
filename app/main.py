@@ -1,16 +1,20 @@
 """HTTP API. Try it at http://localhost:8000/docs after `uvicorn app.main:app --reload`."""
+import json
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from .agent import Agent
 from .chunking import chunk_pages
 from .config import Settings, load_settings
 from .parsing import UnsupportedFile, extract_pages
 from .providers import build_providers
 from .qa import answer_question
 from .store import Store
+from .websearch import build_web_search
 
 log = logging.getLogger("document_ai")
 
@@ -23,6 +27,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.store = Store(settings.data_dir / "document_ai.sqlite3")
         app.state.embedder, app.state.chat = build_providers(settings)
+        app.state.web = build_web_search(settings)
         yield
         app.state.store.db.close()
 
@@ -74,6 +79,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                  st.settings.min_score)
         log.info("answered in %.0f ms (llm %.0f ms)", result.timings_ms["total"], result.timings_ms["llm"])
         return {"answer": result.answer, "sources": result.sources, "timings_ms": result.timings_ms}
+
+    @app.post("/api/chat")
+    def chat(body: AskRequest, request: Request):
+        """Agent mode: the model picks tools (documents, web) and the answer streams back
+        as Server-Sent Events: lines of `data: {json}` separated by a blank line."""
+        st = request.app.state
+        question = body.question.strip()
+        if not question:
+            raise HTTPException(422, "Question is empty")
+        agent = Agent(st.store, st.embedder, st.chat, st.web,
+                      top_k=body.top_k or st.settings.top_k, min_score=st.settings.min_score)
+
+        def events():
+            try:
+                for event in agent.run(question, body.document_ids):
+                    if event["type"] == "done":
+                        log.info("chat answered: first token %s ms, total %s ms",
+                                 event["timings_ms"]["first_token"], event["timings_ms"]["total"])
+                    yield f"data: {json.dumps(event)}\n\n"
+            except Exception:
+                log.exception("chat failed")
+                yield f"data: {json.dumps({'type': 'error', 'message': 'Something went wrong'})}\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
 
     return app
 

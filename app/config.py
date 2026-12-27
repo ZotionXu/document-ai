@@ -23,6 +23,8 @@ class Settings:
     chat_model: str
     embed_model: str
     data_dir: Path
+    web_search: str = "none"   # none | fake | tavily
+    tavily_api_key: str | None = None
     chunk_size: int = 800       # characters per chunk
     chunk_overlap: int = 150    # characters shared by neighbouring chunks
     top_k: int = 4              # chunks sent to the model per question
@@ -39,4 +41,6 @@ def load_settings() -> Settings:
         embed_model=os.getenv("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
         data_dir=Path(os.getenv("DATA_DIR", "data")),
         min_score=float(os.getenv("MIN_SCORE", "0")),
+        web_search=os.getenv("WEB_SEARCH", "none"),
+        tavily_api_key=os.getenv("TAVILY_API_KEY"),
     )

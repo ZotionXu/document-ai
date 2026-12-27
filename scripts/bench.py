@@ -1,7 +1,8 @@
 """Measure real numbers for the resume: seconds per answer and retrieval hit rate.
 
 Usage (server running on :8000):
-    python scripts/bench.py                 # 10 rounds over the sample questions
+    python scripts/bench.py                 # /api/ask, 10 rounds over the sample questions
+    python scripts/bench.py --chat          # /api/chat (agent + streaming): also time to first word
     python scripts/bench.py --rounds 3
 
 It uploads samples/northwind-handbook.md, asks each question below, and checks
@@ -9,6 +10,7 @@ whether the chunk that holds the answer came back as source [1].
 Only the numbers printed here should go on a resume.
 """
 import argparse
+import json
 import statistics
 import time
 from pathlib import Path
@@ -35,26 +37,51 @@ def pct(values, p):
     return values[min(len(values) - 1, int(round(p / 100 * (len(values) - 1))))]
 
 
+def ask_chat(c, question, doc_id):
+    """Stream /api/chat; return (seconds to first word, final 'done' event)."""
+    t = time.perf_counter()
+    first = None
+    with c.stream("POST", "/api/chat", json={"question": question, "document_ids": [doc_id]}) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.startswith("data: "):
+                continue
+            event = json.loads(line[6:])
+            if event["type"] == "token" and first is None:
+                first = time.perf_counter() - t
+            if event["type"] == "error":
+                raise RuntimeError(event["message"])
+            if event["type"] == "done":
+                return first, event
+    raise RuntimeError("stream ended without a 'done' event")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8000")
     ap.add_argument("--rounds", type=int, default=10)
+    ap.add_argument("--chat", action="store_true", help="benchmark the agent endpoint instead")
     args = ap.parse_args()
 
     with httpx.Client(base_url=args.base, timeout=120) as c:
         print("provider:", c.get("/health").json()["provider"])
         doc = c.post("/api/documents", files={"file": (SAMPLE.name, SAMPLE.read_bytes())}).json()
-        totals, llms, hits, cited = [], [], 0, 0
+        totals, llms, firsts, hits, cited = [], [], [], 0, 0
         try:
             for _ in range(args.rounds):
                 for question, phrase in CASES:
                     t = time.perf_counter()
-                    r = c.post("/api/ask", json={"question": question, "document_ids": [doc["id"]]})
-                    wall = time.perf_counter() - t
-                    r.raise_for_status()
-                    body = r.json()
-                    totals.append(wall)
-                    llms.append(body["timings_ms"]["llm"] / 1000)
+                    if args.chat:
+                        first, body = ask_chat(c, question, doc["id"])
+                        if first is not None:
+                            firsts.append(first)
+                        llms.append(body["timings_ms"]["model"] / 1000)
+                    else:
+                        r = c.post("/api/ask", json={"question": question, "document_ids": [doc["id"]]})
+                        r.raise_for_status()
+                        body = r.json()
+                        llms.append(body["timings_ms"]["llm"] / 1000)
+                    totals.append(time.perf_counter() - t)
                     top = body["sources"][0] if body["sources"] else None
                     if top and phrase in top["text"]:
                         hits += 1
@@ -65,7 +92,9 @@ def main():
     n = len(totals)
     print(f"questions asked:          {n}")
     print(f"seconds per answer:       median {statistics.median(totals):.2f}, p90 {pct(totals, 90):.2f}")
-    print(f"  of which model call:    median {statistics.median(llms):.2f}")
+    print(f"  of which model calls:   median {statistics.median(llms):.2f}")
+    if firsts:
+        print(f"seconds to first word:    median {statistics.median(firsts):.2f}, p90 {pct(firsts, 90):.2f}")
     print(f"right chunk ranked #1:    {hits}/{n} ({hits / n:.0%})")
     print(f"answer cited that chunk:  {cited}/{n}")
 
