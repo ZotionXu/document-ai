@@ -1,0 +1,81 @@
+"""HTTP API. Try it at http://localhost:8000/docs after `uvicorn app.main:app --reload`."""
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
+from pydantic import BaseModel, Field
+
+from .chunking import chunk_pages
+from .config import Settings, load_settings
+from .parsing import UnsupportedFile, extract_pages
+from .providers import build_providers
+from .qa import answer_question
+from .store import Store
+
+log = logging.getLogger("document_ai")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.settings = settings
+        app.state.store = Store(settings.data_dir / "document_ai.sqlite3")
+        app.state.embedder, app.state.chat = build_providers(settings)
+        yield
+        app.state.store.db.close()
+
+    app = FastAPI(title="Document AI", lifespan=lifespan)
+
+    class AskRequest(BaseModel):
+        question: str = Field(min_length=1, max_length=2000)
+        document_ids: list[int] | None = None  # None = search every document
+        top_k: int | None = Field(default=None, ge=1, le=20)
+
+    @app.get("/health")
+    def health(request: Request):
+        return {"status": "ok", "provider": request.app.state.settings.provider}
+
+    @app.post("/api/documents", status_code=status.HTTP_201_CREATED)
+    async def upload(request: Request, file: UploadFile = File(...)):
+        s = request.app.state.settings
+        data = await file.read()
+        if len(data) > s.max_upload_mb * 1024 * 1024:
+            raise HTTPException(413, f"File is larger than {s.max_upload_mb} MB")
+        try:
+            pages = extract_pages(file.filename or "", data)
+        except UnsupportedFile as e:
+            raise HTTPException(415, str(e))
+        chunks = chunk_pages(pages, s.chunk_size, s.chunk_overlap)
+        vectors = request.app.state.embedder.embed([c.text for c in chunks])
+        doc_id = request.app.state.store.add_document(file.filename, len(pages), chunks, vectors)
+        log.info("indexed %s: %d pages, %d chunks", file.filename, len(pages), len(chunks))
+        return {"id": doc_id, "filename": file.filename, "pages": len(pages), "chunks": len(chunks)}
+
+    @app.get("/api/documents")
+    def list_documents(request: Request):
+        return request.app.state.store.list_documents()
+
+    @app.delete("/api/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_document(doc_id: int, request: Request):
+        if not request.app.state.store.delete_document(doc_id):
+            raise HTTPException(404, "Document not found")
+
+    @app.post("/api/ask")
+    def ask(body: AskRequest, request: Request):
+        # A plain "def" (not async): FastAPI runs it in a thread pool, so a slow
+        # model call doesn't block other requests.
+        st = request.app.state
+        if not body.question.strip():
+            raise HTTPException(422, "Question is empty")
+        result = answer_question(body.question.strip(), st.store, st.embedder, st.chat,
+                                 body.top_k or st.settings.top_k, body.document_ids,
+                                 st.settings.min_score)
+        log.info("answered in %.0f ms (llm %.0f ms)", result.timings_ms["total"], result.timings_ms["llm"])
+        return {"answer": result.answer, "sources": result.sources, "timings_ms": result.timings_ms}
+
+    return app
+
+
+app = create_app()
