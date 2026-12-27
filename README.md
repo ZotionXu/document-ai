@@ -12,7 +12,7 @@ There is also an **agent mode** (`/api/chat`): the model decides which tool to c
 
 ## Run it
 
-Python 3.11 or newer.
+Python 3.10 or newer (tested on 3.10, 3.11 and 3.13).
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
